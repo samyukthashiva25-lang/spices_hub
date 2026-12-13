@@ -4,7 +4,7 @@
 ///   flutter run --dart-define=API_BASE_URL=http://localhost:8080
 const String apiBaseUrl = String.fromEnvironment(
   'API_BASE_URL',
-  defaultValue: 'https://spiceshub-production-2783.up.railway.app',
+  defaultValue: 'https://spiceshub-api.onrender.com',
 );
 
 const String apiRoot = '$apiBaseUrl/api';
