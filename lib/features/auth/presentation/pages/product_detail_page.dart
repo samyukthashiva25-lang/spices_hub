@@ -327,15 +327,17 @@ class _ProductDetailPageState extends State<ProductDetailPage> {
                 color: isSelected ? kBrandOrange : Colors.black87,
               ),
             ),
-            const SizedBox(height: 4),
-            Text(
-              price > 0 ? formatRupees(price) : 'Price on request',
-              style: TextStyle(
-                fontSize: 14,
-                fontWeight: FontWeight.bold,
-                color: isSelected ? kBrandOrange : Colors.grey.shade600,
+            if (price > 0) ...[
+              const SizedBox(height: 4),
+              Text(
+                formatRupees(price),
+                style: TextStyle(
+                  fontSize: 14,
+                  fontWeight: FontWeight.bold,
+                  color: isSelected ? kBrandOrange : Colors.grey.shade600,
+                ),
               ),
-            ),
+            ],
           ],
         ),
       ),

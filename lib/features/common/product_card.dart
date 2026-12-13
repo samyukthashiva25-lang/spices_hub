@@ -237,11 +237,7 @@ class _ProductCardState extends State<ProductCard> {
                               child: CircularProgressIndicator(strokeWidth: 2, color: Colors.white),
                             )
                           : Text(
-                              defaultVariant == null
-                                  ? 'Unavailable'
-                                  : variants.length > 1
-                                      ? 'Add ${asText(defaultVariant['weight'])}'
-                                      : 'Add to Cart',
+                              defaultVariant == null ? 'Unavailable' : 'Add to Cart',
                               style: const TextStyle(fontSize: 12, fontWeight: FontWeight.bold),
                               maxLines: 1,
                               overflow: TextOverflow.ellipsis,
