@@ -1,6 +1,6 @@
 import 'package:flutter/material.dart';
-import '/services/backend_service.dart'; // Adjust path based on your project structure
-import '/services/session_manager.dart'; // Session manager file to cache runtime configurations
+import '/services/backend_service.dart';
+import '/services/session_manager.dart';
 
 class LoginPage extends StatefulWidget {
   const LoginPage({super.key});
@@ -26,74 +26,71 @@ class _LoginPageState extends State<LoginPage> {
     super.dispose();
   }
 
-  // WEB-SAFE LOGIN INTEGRATION LOGIC WITH SAFE CONTROLLER CAPTURE
   Future<void> _handleLogin() async {
-  // 1. Capture text strings IMMEDIATELY before any async gap to eliminate JS 'undefined' errors
-  final String username = _usernameController.text.trim();
-  final String password = _passwordController.text.trim();
+    // Validate first, then read the values. Passwords are never trimmed.
+    final formState = _formKey.currentState;
+    if (formState == null || !formState.validate()) return;
 
-  if (!_formKey.currentState!.validate()) return;
+    final String phone = _usernameController.text.trim();
+    final String password = _passwordController.text;
 
-  setState(() => _isLoading = true);
+    FocusScope.of(context).unfocus();
+    setState(() => _isLoading = true);
 
-  try {
-    // 2. Fetch user profile payload map using local immutable strings
-    final dynamic rawResponse = await _backendService.loginUser(username, password);
+    try {
+      final Map<String, dynamic> response =
+          await _backendService.loginUser(phone, password);
 
-    // Defend against uninitialized/undefined map responses entirely
-    if (rawResponse == null || rawResponse is! Map<String, dynamic>) {
-      throw Exception("Invalid server profile configuration structure received.");
-    }
-
-    final Map<String, dynamic> userProfile = rawResponse;
-
-    // 3. Safely parse nesting structures to prevent runtime mapping exceptions
-    final dynamic targetPayload = userProfile.containsKey('data') && userProfile['data'] != null 
-        ? userProfile['data'] 
-        : userProfile;
-
-    if (targetPayload is Map<String, dynamic> && targetPayload.containsKey('uid') && targetPayload['uid'] != null) {
-      
-      // Ensure widget is still alive/mounted before executing navigation or state updates
-      if (!mounted) return;
-      
-      // ✅ INTEGRATED SESSION MANAGER CACHE LAYER (Targeting unnested user model map data directly)
-      SessionManager.instance.currentUserProfile = targetPayload;
-
-      // Extract and normalization of system status flags securely
-      final String status = (targetPayload['status'] ?? 'PENDING').toString().toUpperCase().trim();
-      
-      // 4. Conditional Router Module with Suspension Gate handling
-      if (status == 'APPROVED') {
-        Navigator.pushReplacementNamed(context, '/home');
-      } else if (status == 'INACTIVE') {
-        // ✅ ADDED: Route suspended profiles securely to the suspension alert gatehouse
-        Navigator.pushReplacementNamed(context, '/suspended');
-      } else {
-        Navigator.pushReplacementNamed(context, '/pending');
+      if (response['uid'] == null) {
+        _showError('Unexpected response from server. Please try again.');
+        return;
       }
-    } else {
-      throw Exception("Invalid account matching credentials setup profile configuration.");
-    }
-  } catch (e) {
-    // Clean runtime exception isolation strings cleanly for UI SnackBar rendering
-    final String fallbackMsg = e.toString().replaceAll("Exception:", "").trim();
-    debugPrint("Auth Error Trace: $fallbackMsg");
-    
-    if (mounted) {
-      ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(
-          content: Text(fallbackMsg),
-          backgroundColor: Colors.redAccent.shade700,
-        ),
-      );
-    }
-  } finally {
-    if (mounted) {
-      setState(() => _isLoading = false);
+
+      final String status =
+          (response['status'] ?? 'PENDING').toString().toUpperCase().trim();
+
+      if (status == 'REJECTED') {
+        // Rejected vendors get no session and no access.
+        SessionManager.instance.clearSession();
+        _showError(
+          'Your registration was rejected. Please contact SpiceHub support for assistance.',
+        );
+        return;
+      }
+
+      SessionManager.instance.startSession(response);
+      if (!mounted) return;
+
+      switch (status) {
+        case 'APPROVED':
+          Navigator.pushNamedAndRemoveUntil(context, '/home', (route) => false);
+          break;
+        case 'INACTIVE':
+          Navigator.pushNamedAndRemoveUntil(context, '/suspended', (route) => false);
+          break;
+        default:
+          Navigator.pushNamedAndRemoveUntil(context, '/pending', (route) => false);
+      }
+    } on ApiException catch (e) {
+      _showError(e.message);
+    } catch (e) {
+      debugPrint('Login failed: $e');
+      _showError('Unable to sign in. Please check your connection and try again.');
+    } finally {
+      if (mounted) setState(() => _isLoading = false);
     }
   }
-}
+
+  void _showError(String message) {
+    if (!mounted) return;
+    ScaffoldMessenger.of(context).showSnackBar(
+      SnackBar(
+        content: Text(message),
+        backgroundColor: Colors.redAccent.shade700,
+      ),
+    );
+  }
+
   @override
   Widget build(BuildContext context) {
     return Scaffold(
@@ -127,7 +124,7 @@ class _LoginPageState extends State<LoginPage> {
                           "Manage your retail orders, view outstanding credit limitations, and track wholesale supply dispatch timelines instantly.",
                           style: TextStyle(
                             fontSize: 16,
-                            color: Colors.white.withOpacity(0.9),
+                            color: Colors.white.withValues(alpha: 0.9),
                             height: 1.4,
                           ),
                         ),
@@ -182,9 +179,9 @@ class _LoginPageState extends State<LoginPage> {
                         const SizedBox(height: 44),
                         
                         // Text Greeting Header Row
-                        Align(
+                        const Align(
                           alignment: Alignment.centerLeft,
-                          child: const Text(
+                          child: Text(
                             "Welcome Back!", 
                             style: TextStyle(fontSize: 32, fontWeight: FontWeight.bold, letterSpacing: -0.5)
                           ),
@@ -192,12 +189,18 @@ class _LoginPageState extends State<LoginPage> {
                         const SizedBox(height: 28),
 
                         // Form Field Controls Layers
-                        Align(alignment: Alignment.centerLeft, child: _buildLabel("Username")),
+                        Align(alignment: Alignment.centerLeft, child: _buildLabel("Mobile Number")),
                         TextFormField(
                           controller: _usernameController,
-                          keyboardType: TextInputType.emailAddress,
-                          validator: (value) => value == null || value.trim().isEmpty ? 'Please enter your username' : null,
-                          decoration: _buildInputDecoration("Mobile number or email"),
+                          keyboardType: TextInputType.phone,
+                          textInputAction: TextInputAction.next,
+                          validator: (value) {
+                            final v = value?.trim() ?? '';
+                            if (v.isEmpty) return 'Please enter your mobile number';
+                            if (!RegExp(r'^\d{10}$').hasMatch(v)) return 'Enter a valid 10-digit mobile number';
+                            return null;
+                          },
+                          decoration: _buildInputDecoration("10-digit mobile number"),
                         ),
                         
                         const SizedBox(height: 20),
@@ -206,7 +209,10 @@ class _LoginPageState extends State<LoginPage> {
                         TextFormField(
                           controller: _passwordController,
                           obscureText: _obscurePassword, // Connected to state toggle
-                          validator: (value) => value == null || value.trim().isEmpty ? 'Please enter your account password' : null,
+                          validator: (value) => value == null || value.isEmpty ? 'Please enter your account password' : null,
+                          onFieldSubmitted: (_) {
+                            if (!_isLoading) _handleLogin();
+                          },
                           decoration: _buildInputDecoration("Enter your password").copyWith(
                             suffixIcon: IconButton(
                               icon: Icon(
@@ -224,17 +230,6 @@ class _LoginPageState extends State<LoginPage> {
 
                         const SizedBox(height: 12),
                         
-                        // Right-aligned Interactive Forgot Trigger Option Link
-                        // Align(
-                        //   alignment: Alignment.centerRight,
-                        //   child: GestureDetector(
-                        //     onTap: () => Navigator.pushNamed(context, '/forgot-password'),
-                        //     child: const Text(
-                        //       "Forgot Password?",
-                        //       style: TextStyle(color: Color(0xFFF99417), fontWeight: FontWeight.w600, fontSize: 14),
-                        //     ),
-                        //   ),
-                        // ),
 
                         const SizedBox(height: 28),
 

@@ -1,174 +1,158 @@
+import 'dart:async';
 import 'dart:convert';
+
 import 'package:http/http.dart' as http;
 
+import 'api_config.dart';
+import 'session_manager.dart';
+
+/// Error raised for any failed API call. [message] is safe to show to the user.
+class ApiException implements Exception {
+  final int? statusCode;
+  final String message;
+
+  ApiException(this.message, {this.statusCode});
+
+  @override
+  String toString() => message;
+}
+
+/// Thin client for the Spices Hub REST API. Every call attaches the session token.
 class BackendService {
-  // final String baseUrl = "https://spiceshub-production.up.railway.app/api";
-final String baseUrl = "https://spiceshub-production-2783.up.railway.app/api"; // For local development
-//final String baseUrl = "http://localhost:8080/api"; 
-  // Shared headers helper
-  Map<String, String> get _headers => {
-        "Content-Type": "application/json",
-        "Accept": "application/json",
-      };
-
-  /// Modified: Authenticates phone and password and returns the full User object configuration map.
-  /// Throws an informative exception containing the server's specific gatekeeper validation errors.
-  Future<Map<String, dynamic>> loginUser(String phonenumber, String password) async {
-    try {
-      final response = await http.post(
-        Uri.parse("$baseUrl/users/login"), // Keeping standard user auth endpoints
-        headers: _headers,
-        body: jsonEncode({
-          "phonenumber": phonenumber,
-          "password": password,
-        }),
-      );
-
-      if (response.statusCode == 200) {
-        // Decode and return the user payload (UID, Status, CreditLimit, etc.)
-        return jsonDecode(response.body) as Map<String, dynamic>;
-      } else {
-        // Capture specific security/gate exceptions thrown by your Java login rules
-        print("Login validation gate exception: ${response.body}");
-        throw Exception(response.body.isNotEmpty ? response.body : "Invalid credentials.");
-      }
-    } catch (e) {
-      print("Network Routing Failure: $e");
-      rethrow;
-    }
+  Map<String, String> get _headers {
+    final token = SessionManager.instance.token;
+    return {
+      'Content-Type': 'application/json',
+      'Accept': 'application/json',
+      if (token != null) 'Authorization': 'Bearer $token',
+    };
   }
 
-  // Generic response handler to catch common API errors
-  dynamic _handleResponse(http.Response response) {
-    if (response.statusCode >= 200 && response.statusCode < 300) {
-      return response.body.isNotEmpty ? jsonDecode(response.body) : true;
-    } else {
-      print("API Error: ${response.statusCode} - ${response.body}");
-      throw Exception('Failed to perform operation: ${response.statusCode}');
+  Uri _uri(String path) => Uri.parse('$apiRoot$path');
+
+  Future<dynamic> _send(Future<http.Response> Function() request) async {
+    final http.Response response;
+    try {
+      response = await request().timeout(apiTimeout);
+    } on TimeoutException {
+      throw ApiException('The server took too long to respond. Please try again.');
+    } catch (_) {
+      throw ApiException('Could not reach the server. Check your internet connection.');
     }
+    return decodeResponse(response);
+  }
+
+  /// Decodes a JSON body on success, or throws [ApiException] with the server's "error" message.
+  static dynamic decodeResponse(http.Response response) {
+    dynamic body;
+    if (response.body.isNotEmpty) {
+      try {
+        body = jsonDecode(response.body);
+      } on FormatException {
+        body = null;
+      }
+    }
+
+    if (response.statusCode >= 200 && response.statusCode < 300) {
+      return body;
+    }
+
+    String message;
+    if (body is Map && body['error'] != null) {
+      message = body['error'].toString();
+    } else if (response.statusCode == 401) {
+      message = 'Your session has expired. Please log in again.';
+    } else if (response.statusCode == 403) {
+      message = 'You do not have access to this action.';
+    } else {
+      message = 'Request failed (${response.statusCode}). Please try again.';
+    }
+    throw ApiException(message, statusCode: response.statusCode);
   }
 
   // ==========================
   // USER & AUTHENTICATION
   // ==========================
 
-  Future<bool> registerUser(Map<String, dynamic> userData) async {
-    try {
-      final response = await http.post(
-        Uri.parse("$baseUrl/users/register"),
-        headers: _headers,
-        body: jsonEncode(userData),
-      );
-      return response.statusCode == 200 || response.statusCode == 201;
-    } catch (e) {
-      print("Registration error: $e");
-      return false;
+  /// Returns the user profile plus a "token" field. Pass the result to
+  /// [SessionManager.startSession].
+  Future<Map<String, dynamic>> loginUser(String phonenumber, String password) async {
+    final result = await _send(() => http.post(
+          _uri('/users/login'),
+          headers: _headers,
+          body: jsonEncode({'phonenumber': phonenumber, 'password': password}),
+        ));
+    if (result is! Map<String, dynamic> || result['uid'] == null || result['token'] == null) {
+      throw ApiException('Unexpected response from the server. Please try again.');
     }
+    return result;
   }
 
+  Future<void> registerUser(Map<String, dynamic> userData) async {
+    await _send(() => http.post(
+          _uri('/users/register'),
+          headers: _headers,
+          body: jsonEncode(userData),
+        ));
+  }
+
+  /// Returns 'APPROVED', 'PENDING', 'REJECTED', 'INACTIVE', 'NOT_FOUND' or 'ERROR'.
   Future<String> checkApprovalStatus(String uid) async {
     try {
-      final response = await http.get(Uri.parse("$baseUrl/users/check-status/$uid"));
-      if (response.statusCode == 200) return "APPROVED";
-      if (response.statusCode == 403) return "PENDING";
-      return "NOT_FOUND";
-    } catch (e) {
-      return "ERROR";
+      final result = await _send(() => http.get(
+            _uri('/users/check-status/${Uri.encodeComponent(uid)}'),
+            headers: _headers,
+          ));
+      return (result is Map ? result['status']?.toString() : null)?.toUpperCase() ?? 'APPROVED';
+    } on ApiException catch (e) {
+      if (e.statusCode == 404) return 'NOT_FOUND';
+      return 'ERROR';
     }
   }
 
+  Future<Map<String, dynamic>> getUserProfile(String uid) async {
+    final result = await _send(() => http.get(
+          _uri('/users/profile/${Uri.encodeComponent(uid)}'),
+          headers: _headers,
+        ));
+    return Map<String, dynamic>.from(result as Map);
+  }
+
   // ==========================
-  // PRODUCTS (SPICES INVENTORY)
-  // Updated endpoints to match Java ProductController annotations
+  // PRODUCTS
   // ==========================
 
-  /// Synchronized with Java `@GetMapping("/all")` inside `ProductController`
   Future<List<dynamic>> getAllSpices() async {
-    final response = await http.get(Uri.parse("$baseUrl/products/all"), headers: _headers);
-    return _handleResponse(response) as List<dynamic>;
-  }
-
-  /// Synchronized with individual dynamic mapping hooks if needed
-  Future<Map<String, dynamic>> getSpiceById(String spiceId) async {
-    final response = await http.get(Uri.parse("$baseUrl/products/$spiceId"), headers: _headers);
-    return _handleResponse(response) as Map<String, dynamic>;
-  }
-
-  /// Synchronized with Java `@PostMapping("/add")` inside `ProductController`
-  Future<String> addSpice(Map<String, dynamic> productData) async {
-    final response = await http.post(
-      Uri.parse("$baseUrl/products/add"),
-      headers: _headers,
-      body: jsonEncode(productData),
-    );
-    final result = _handleResponse(response);
-    return result['id'] ?? '';
-  }
-
-  /// Synchronized with Java `@PutMapping("/update/{id}")` inside `ProductController`
-  Future<bool> updateSpice(String id, Map<String, dynamic> productData) async {
-    final response = await http.put(
-      Uri.parse("$baseUrl/products/update/$id"),
-      headers: _headers,
-      body: jsonEncode(productData),
-    );
-    return response.statusCode == 200;
-  }
-
-  /// Synchronized with Java `@DeleteMapping("/delete/{id}")` inside `ProductController`
-  Future<bool> deleteSpice(String id) async {
-    final response = await http.delete(Uri.parse("$baseUrl/products/delete/$id"), headers: _headers);
-    return response.statusCode == 200;
+    final result = await _send(() => http.get(_uri('/products/all'), headers: _headers));
+    return result is List ? result : <dynamic>[];
   }
 
   // ==========================
-  // ORDERS (TRANSACTIONS)
+  // ORDERS
   // ==========================
 
-  Future<String?> placeOrder(Map<String, dynamic> orderData) async {
-    try {
-      final response = await http.post(
-        Uri.parse("$baseUrl/orders/place"),
-        headers: _headers,
-        body: jsonEncode(orderData),
-      );
-      return response.statusCode == 200 ? response.body : null;
-    } catch (e) {
-      print("Order placement error: $e");
-      return null;
-    }
+  Future<List<dynamic>> getUserOrderHistory(String uid) async {
+    final result = await _send(() => http.get(
+          _uri('/orders/user/${Uri.encodeComponent(uid)}'),
+          headers: _headers,
+        ));
+    return result is List ? result : <dynamic>[];
   }
 
-  // Added: Get order history for a user
-  Future<List<dynamic>> getUserOrders(String userId) async {
-    final response = await http.get(Uri.parse("$baseUrl/orders/user/$userId"), headers: _headers);
-    return _handleResponse(response) as List<dynamic>;
-  }
-
-  
-
-
-  // 💡 Add this method inside your BackendService class
-  Future<List<dynamic>> getUserOrderHistory(String userId) async {
-    // Replace baseUrl with whatever your class uses (e.g., your local ip or localhost url configuration)
-    final url = Uri.parse("$baseUrl/orders/user/$userId"); 
-    try {
-      final response = await http.get(
-        url,
-        headers: {
-          "Content-Type": "application/json",
-          "Accept": "application/json",
-        },
-      );
-
-      if (response.statusCode == 200) {
-        return jsonDecode(response.body) as List<dynamic>;
-      } else {
-        throw Exception("Server responded with error code: ${response.statusCode}");
-      }
-    } catch (e) {
-      throw Exception("Failed to connect to the wholesale orders server: $e");
-    }
+  /// Places an order from the server-side cart. [paymentMethod] is 'COD' or 'CREDIT_LIMIT'.
+  Future<Map<String, dynamic>> checkout(
+    String uid, {
+    required String shippingAddress,
+    required String paymentMethod,
+  }) async {
+    final result = await _send(() => http.post(
+          _uri('/orders/checkout/${Uri.encodeComponent(uid)}'),
+          headers: _headers,
+          body: jsonEncode({
+            'shippingAddress': shippingAddress,
+            'paymentMethod': paymentMethod,
+          }),
+        ));
+    return Map<String, dynamic>.from(result as Map);
   }
 }
-

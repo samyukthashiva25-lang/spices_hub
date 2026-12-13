@@ -1,6 +1,10 @@
 import 'package:flutter/material.dart';
-import '/services/backend_service.dart'; 
-import '/services/session_manager.dart'; // 💡 Session manager to fetch the cached runtime user data
+
+import '/features/common/formatters.dart';
+import '/features/common/product_card.dart';
+import '/features/common/session_actions.dart';
+import '/services/backend_service.dart';
+import '/services/session_manager.dart';
 
 class OrderHistoryPage extends StatefulWidget {
   const OrderHistoryPage({super.key});
@@ -13,11 +17,12 @@ class _OrderHistoryPageState extends State<OrderHistoryPage> {
   final BackendService _backendService = BackendService();
   
   bool _isLoading = true;
+  String? _errorMessage;
   String _selectedFilter = "All";
-  List<dynamic> _allOrders = [];
-  List<dynamic> _filteredOrders = [];
+  List<Map<String, dynamic>> _allOrders = [];
+  List<Map<String, dynamic>> _filteredOrders = [];
 
-  final List<String> _filters = ["All", "Pending", "Confirmed", "Delivered"];
+  final List<String> _filters = ["All", "Pending", "Confirmed", "Delivered", "Cancelled"];
 
   @override
   void initState() {
@@ -25,69 +30,61 @@ class _OrderHistoryPageState extends State<OrderHistoryPage> {
     _fetchOrderHistory();
   }
 
-  // 💡 Fetches orders using your SessionManager cache logic
   Future<void> _fetchOrderHistory() async {
-    if (!mounted) return;
-    setState(() => _isLoading = true);
-    
-    try {
-      // Extract the cached active profile data map matching login implementation structure
-      final Map<String, dynamic>? userProfile = SessionManager.instance.currentUserProfile;
-      
-      if (userProfile == null || !userProfile.containsKey('uid') || userProfile['uid'] == null) {
-        throw Exception("Active session configurations or user metrics missing.");
-      }
-      
-      final String currentUserId = userProfile['uid'].toString();
+    final uid = SessionManager.instance.uid;
+    if (uid == null) {
+      setState(() {
+        _errorMessage = 'Your session has ended. Please log in again.';
+        _isLoading = false;
+      });
+      return;
+    }
 
-      // Dispatch tracking string securely to service context
-      final List<dynamic> data = await _backendService.getUserOrderHistory(currentUserId);
-      
-      if (mounted) {
-        setState(() {
-          _allOrders = data;
-          _applyFilter();
-          _isLoading = false;
-        });
-      }
+    try {
+      final data = await _backendService.getUserOrderHistory(uid);
+      final orders = data.whereType<Map>().map((o) => Map<String, dynamic>.from(o)).toList();
+      // Newest first; orders without a parseable date go last.
+      orders.sort((a, b) {
+        final da = parseOrderDate(a['date']);
+        final db = parseOrderDate(b['date']);
+        if (da == null && db == null) return 0;
+        if (da == null) return 1;
+        if (db == null) return -1;
+        return db.compareTo(da);
+      });
+      if (!mounted) return;
+      setState(() {
+        _allOrders = orders;
+        _applyFilter();
+        _errorMessage = null;
+        _isLoading = false;
+      });
     } catch (e) {
-      debugPrint("BackendService Fetch Error: $e");
-      final String fallbackMsg = e.toString().replaceAll("Exception:", "").trim();
-      _showErrorSnackBar(fallbackMsg.contains("session") ? fallbackMsg : "Failed to load fresh orders pipeline.");
-      
-      if (mounted) {
-        setState(() {
-          _allOrders = [];
-          _filteredOrders = [];
-          _isLoading = false;
-        });
-      }
+      debugPrint("Order history load failed: $e");
+      if (!mounted || handleSessionExpiry(context, e)) return;
+      setState(() {
+        _errorMessage = errorMessageOf(e, fallback: 'Could not load your orders. Please try again.');
+        _isLoading = false;
+      });
     }
   }
-  // 💡 Add this helper to safely parse the backend date object
-  String _formatDate(dynamic dateData) {
-    if (dateData == null) return "Recent";
-    
-    // If it's already a string, return it
-    if (dateData is String) return dateData;
-    
-    // If it's the complex Map object (seconds/nanos), extract the seconds
-    if (dateData is Map) {
-      final int seconds = (dateData['seconds'] ?? 0).toInt();
-      final DateTime dateTime = DateTime.fromMillisecondsSinceEpoch(seconds * 1000);
-      return "${dateTime.day}/${dateTime.month}/${dateTime.year}";
-    }
-    
-    return dateData.toString();
+
+  void _retry() {
+    setState(() {
+      _isLoading = true;
+      _errorMessage = null;
+    });
+    _fetchOrderHistory();
   }
-  
+
+  String _statusOf(Map<String, dynamic> order) => asText(order['status'], 'Pending');
 
   void _applyFilter() {
     if (_selectedFilter == "All") {
       _filteredOrders = _allOrders;
     } else {
       _filteredOrders = _allOrders
-          .where((order) => order['status'].toString().toLowerCase() == _selectedFilter.toLowerCase())
+          .where((order) => _statusOf(order).toLowerCase() == _selectedFilter.toLowerCase())
           .toList();
     }
   }
@@ -99,16 +96,12 @@ class _OrderHistoryPageState extends State<OrderHistoryPage> {
     });
   }
 
-  void _showErrorSnackBar(String message) {
-    ScaffoldMessenger.of(context).showSnackBar(
-      SnackBar(content: Text(message), backgroundColor: Colors.redAccent.shade700),
-    );
-  }
-
   Color _getStatusTextColor(String status) {
     switch (status.toLowerCase()) {
       case 'confirmed': return const Color(0xFF137333);
       case 'delivered': return const Color(0xFF1A73E8);
+      case 'cancelled':
+      case 'rejected': return const Color(0xFFC5221F);
       default: return const Color(0xFFB06000);
     }
   }
@@ -117,15 +110,22 @@ class _OrderHistoryPageState extends State<OrderHistoryPage> {
     switch (status.toLowerCase()) {
       case 'confirmed': return const Color(0xFFE6F4EA);
       case 'delivered': return const Color(0xFFE8F0FE);
+      case 'cancelled':
+      case 'rejected': return const Color(0xFFFCE8E6);
       default: return const Color(0xFFFEF7E0);
     }
   }
 
   void _openOrderDetailsPopup(Map<String, dynamic> order) {
-    final double grandTotal = (order['amount'] ?? 0.0).toDouble();
-    final double subtotal = (order['subtotal'] ?? (grandTotal * 0.95)).toDouble();
-    final double gstAmount = (order['gst'] ?? (grandTotal * 0.05)).toDouble();
-    final List<dynamic> orderItems = order['items'] as List? ?? [];
+    final double grandTotal = parseAmount(order['amount'] ?? order['totalAmount']);
+    final bool hasBreakdown = order['subtotal'] != null;
+    final double subtotal = parseAmount(order['subtotal']);
+    final double taxAmount = parseAmount(order['taxAmount']);
+    final List<Map<String, dynamic>> orderItems = (order['items'] is List ? order['items'] as List : const [])
+        .whereType<Map>()
+        .map((i) => Map<String, dynamic>.from(i))
+        .toList();
+    final String status = _statusOf(order);
 
     showModalBottomSheet(
       context: context,
@@ -161,22 +161,25 @@ class _OrderHistoryPageState extends State<OrderHistoryPage> {
                   Row(
                     mainAxisAlignment: MainAxisAlignment.spaceBetween,
                     children: [
-                      Text(
-                        "${order['orderId'] ?? 'Order ID'}",
+                      Expanded(
+                        child: Text(
+                        asText(order['orderId'], 'Order'),
+                        overflow: TextOverflow.ellipsis,
                         style: const TextStyle(fontSize: 20, fontWeight: FontWeight.bold),
+                      ),
                       ),
                       Container(
                         padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
                         decoration: BoxDecoration(
-                          color: _getStatusBgColor(order['status'] ?? 'Pending'),
+                          color: _getStatusBgColor(status),
                           borderRadius: BorderRadius.circular(8),
                         ),
                         child: Text(
-                          "${order['status'] ?? 'Pending'}",
+                          status,
                           style: TextStyle(
                             fontSize: 13,
                             fontWeight: FontWeight.bold,
-                            color: _getStatusTextColor(order['status'] ?? 'Pending'),
+                            color: _getStatusTextColor(status),
                           ),
                         ),
                       ),
@@ -184,7 +187,7 @@ class _OrderHistoryPageState extends State<OrderHistoryPage> {
                   ),
                   const SizedBox(height: 6),
                   Text(
-  "Placed on ${_formatDate(order['date'])}",
+  "Placed on ${formatOrderDate(order['date'])}",
   style: TextStyle(color: Colors.grey.shade500, fontSize: 13),
 ),
                   const Padding(
@@ -206,8 +209,11 @@ class _OrderHistoryPageState extends State<OrderHistoryPage> {
                           itemCount: orderItems.length,
                           itemBuilder: (context, itemIndex) {
                             final item = orderItems[itemIndex];
-                            final double itemPrice = (item['price'] ?? 0.0).toDouble();
-                            final int itemQty = (item['quantity'] ?? 1).toInt();
+                            final int itemQty = parseInt(item['quantity'], fallback: 1);
+                            final double unitPrice = parseAmount(item['priceperunit']);
+                            final double lineTotal = item['subtotal'] != null
+                                ? parseAmount(item['subtotal'])
+                                : unitPrice * itemQty;
                             
                             return Container(
                               margin: const EdgeInsets.only(bottom: 12),
@@ -225,21 +231,21 @@ class _OrderHistoryPageState extends State<OrderHistoryPage> {
                                       crossAxisAlignment: CrossAxisAlignment.start,
                                       children: [
                                         Text(
-                                          "${item['productname'] ?? 'Spice Product'}",
+                                          asText(item['productname'], 'Product'),
                                           style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 15),
                                           maxLines: 1,
                                           overflow: TextOverflow.ellipsis,
                                         ),
                                         const SizedBox(height: 2),
                                         Text(
-                                          "${item['selectedweight'] ?? ''}  ×  $itemQty",
+                                          "${asText(item['selectedweight'])}  ×  $itemQty${unitPrice > 0 ? '  @ ${formatRupees(unitPrice)}' : ''}",
                                           style: TextStyle(color: Colors.grey.shade500, fontSize: 13),
                                         ),
                                       ],
                                     ),
                                   ),
                                   Text(
-                                    "₹${_formatCurrency(item['subtotal'])}",
+                                    formatRupees(lineTotal),
                                     style: const TextStyle(fontWeight: FontWeight.bold, color: Color(0xFFF99417)),
                                   ),
                                 ],
@@ -265,7 +271,7 @@ class _OrderHistoryPageState extends State<OrderHistoryPage> {
                         const Text("Shipping Address", style: TextStyle(fontSize: 13, color: Colors.grey)),
                         const SizedBox(height: 4),
                         Text(
-                          "${order['shippingAddress'] ?? 'No address registered.'}",
+                          asText(order['shippingAddress'], 'Not provided'),
                           style: const TextStyle(fontSize: 14, fontWeight: FontWeight.w500, height: 1.3),
                         ),
                         const Padding(
@@ -275,7 +281,7 @@ class _OrderHistoryPageState extends State<OrderHistoryPage> {
                         const Text("Payment Method", style: TextStyle(fontSize: 13, color: Colors.grey)),
                         const SizedBox(height: 4),
                         Text(
-                          order['paymentMethod'] == "CREDIT_LIMIT" ? "Credit Limit Wallet" : "Cash on Delivery (COD)",
+                          asText(order['paymentMethod']) == "CREDIT_LIMIT" ? "Credit Limit" : "Cash on Delivery (COD)",
                           style: const TextStyle(fontSize: 14, fontWeight: FontWeight.bold),
                         ),
                       ],
@@ -290,21 +296,21 @@ class _OrderHistoryPageState extends State<OrderHistoryPage> {
                     ),
                     child: Column(
                       children: [
-                        _buildInvoiceRow("Subtotal", "₹${_formatCurrency(subtotal)}"),
-                        const SizedBox(height: 10),
-                        _buildInvoiceRow("Delivery Charges", "FREE", highlightGreen: true),
-                        const SizedBox(height: 10),
-                        _buildInvoiceRow("Estimated GST (5%)", "₹${_formatCurrency(gstAmount)}"),
-                        const Padding(
-                          padding: EdgeInsets.symmetric(vertical: 12.0),
-                          child: Divider(color: Color(0xFFE0E0E0)),
-                        ),
+                        if (hasBreakdown) ...[
+                          _buildInvoiceRow("Subtotal", formatRupees(subtotal)),
+                          const SizedBox(height: 10),
+                          _buildInvoiceRow("Tax", formatRupees(taxAmount)),
+                          const Padding(
+                            padding: EdgeInsets.symmetric(vertical: 12.0),
+                            child: Divider(color: Color(0xFFE0E0E0)),
+                          ),
+                        ],
                         Row(
                           mainAxisAlignment: MainAxisAlignment.spaceBetween,
                           children: [
-                            const Text("Total Paid", style: TextStyle(fontWeight: FontWeight.bold, fontSize: 16)),
+                            const Text("Order Total", style: TextStyle(fontWeight: FontWeight.bold, fontSize: 16)),
                             Text(
-                              "₹${_formatCurrency(grandTotal)}",
+                              formatRupees(grandTotal),
                               style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 18, color: Color(0xFFF99417)),
                             ),
                           ],
@@ -321,7 +327,7 @@ class _OrderHistoryPageState extends State<OrderHistoryPage> {
     );
   }
 
-  Widget _buildInvoiceRow(String field, String val, {bool highlightGreen = false}) {
+  Widget _buildInvoiceRow(String field, String val) {
     return Row(
       mainAxisAlignment: MainAxisAlignment.spaceBetween,
       children: [
@@ -330,7 +336,7 @@ class _OrderHistoryPageState extends State<OrderHistoryPage> {
           val,
           style: TextStyle(
             fontWeight: FontWeight.bold,
-            color: highlightGreen ? Colors.green : Colors.black87,
+            color: Colors.black87,
             fontSize: 14,
           ),
         ),
@@ -346,12 +352,7 @@ class _OrderHistoryPageState extends State<OrderHistoryPage> {
         backgroundColor: Colors.white,
         elevation: 0,
         scrolledUnderElevation: 0,
-        leading: IconButton(
-          icon: const Icon(Icons.arrow_back, color: Colors.black, size: 26),
-          onPressed: () {
-            Navigator.pushNamedAndRemoveUntil(context, '/home', (route) => false);
-          },
-        ),
+        foregroundColor: Colors.black,
         title: const Text(
           "Order History",
           style: TextStyle(color: Colors.black, fontWeight: FontWeight.bold, fontSize: 22),
@@ -359,6 +360,8 @@ class _OrderHistoryPageState extends State<OrderHistoryPage> {
       ),
       body: _isLoading
           ? const Center(child: CircularProgressIndicator(color: Color(0xFFF99417)))
+          : _errorMessage != null
+          ? ErrorRetryView(message: _errorMessage!, onRetry: _retry)
           : RefreshIndicator(
               color: const Color(0xFFF99417),
               onRefresh: _fetchOrderHistory,
@@ -421,10 +424,12 @@ class _OrderHistoryPageState extends State<OrderHistoryPage> {
     );
   }
 
-  Widget _buildOrderHistoryCard(dynamic order) {
-    final String status = order['status'] ?? 'Pending';
-    final String orderId = order['orderId'] ?? '';
-    final int itemsCount = (order['itemCount'] ?? (order['items'] as List? ?? []).length).toInt();
+  Widget _buildOrderHistoryCard(Map<String, dynamic> order) {
+    final String status = _statusOf(order);
+    final String orderId = asText(order['orderId'], 'Order');
+    final int itemsCount = order['itemCount'] != null
+        ? parseInt(order['itemCount'])
+        : (order['items'] is List ? (order['items'] as List).length : 0);
 
     return GestureDetector(
       onTap: () => _openOrderDetailsPopup(order),
@@ -443,10 +448,14 @@ class _OrderHistoryPageState extends State<OrderHistoryPage> {
               Row(
                 mainAxisAlignment: MainAxisAlignment.spaceBetween,
                 children: [
-                  Text(
-                    orderId,
-                    style: const TextStyle(fontSize: 16, fontWeight: FontWeight.bold, color: Colors.black),
+                  Expanded(
+                    child: Text(
+                      orderId,
+                      overflow: TextOverflow.ellipsis,
+                      style: const TextStyle(fontSize: 16, fontWeight: FontWeight.bold, color: Colors.black),
+                    ),
                   ),
+                  const SizedBox(width: 8),
                   Container(
                     padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 6),
                     decoration: BoxDecoration(
@@ -467,7 +476,7 @@ class _OrderHistoryPageState extends State<OrderHistoryPage> {
               const SizedBox(height: 4),
               
 Text(
-  _formatDate(order['date']),
+  formatOrderDate(order['date']),
   style: TextStyle(fontSize: 13, color: Colors.grey.shade500, fontWeight: FontWeight.w500),
 ),
               const Padding(
@@ -505,7 +514,7 @@ Text(
                     ],
                   ),
                   Text(
-                    "₹${_formatCurrency(order['amount'] ?? 0.0)}",
+                    formatRupees(parseAmount(order['amount'] ?? order['totalAmount'])),
                     style: const TextStyle(fontSize: 16, fontWeight: FontWeight.bold, color: Color(0xFFF99417)),
                   ),
                 ],
@@ -529,25 +538,12 @@ Text(
             Icon(Icons.assignment_outlined, size: 64, color: Colors.grey.shade300),
             const SizedBox(height: 16),
             Text(
-              "No $_selectedFilter orders found",
+              _selectedFilter == "All" ? "You haven't placed any orders yet" : "No $_selectedFilter orders found",
               style: const TextStyle(fontSize: 16, fontWeight: FontWeight.bold, color: Colors.black87),
             ),
           ],
         ),
       ),
-    );
-  }
-
-  String _formatCurrency(dynamic amount) {
-    double parsedAmount = 0.0;
-    if (amount is int) {
-      parsedAmount = amount.toDouble();
-    } else if (amount is double) {
-      parsedAmount = amount;
-    }
-    return parsedAmount.toStringAsFixed(0).replaceAllMapped(
-      RegExp(r'(\d{1,3})(?=(\d{3})+(?!\d))'),
-      (Match m) => '${m[1]},',
     );
   }
 }

@@ -1,7 +1,12 @@
+import 'dart:async';
 import 'dart:convert';
-import 'package:flutter/material.dart';
+
+import 'package:flutter/foundation.dart';
 import 'package:http/http.dart' as http;
-import '/services/session_manager.dart'; // Bridging active profile uid keys
+
+import 'api_config.dart';
+import 'backend_service.dart';
+import 'session_manager.dart';
 
 class CartItem {
   final String productId;
@@ -20,117 +25,111 @@ class CartItem {
     required this.quantity,
   });
 
-  // Unique key targeting product and weight combo matching backend logic
-  String get uniqueCartKey => "${productId}_$variantWeight";
+  /// Matches the server's merge key: same product and same weight.
+  String get uniqueCartKey => '${productId}_$variantWeight';
 
-  // Factory constructor parsing Java CartItem JSON structure safely
   factory CartItem.fromJson(Map<String, dynamic> json) {
     return CartItem(
-      productId: json['productid'] ?? '',
-      productName: json['productname'] ?? '',
-      imagePath: json['imagepath'], 
-      variantWeight: json['selectedweight'] ?? '1kg',
-      price: (json['priceperunit'] ?? 0).toDouble(),
-      quantity: (json['quantity'] ?? 1).toInt(),
+      productId: json['productid']?.toString() ?? '',
+      productName: json['productname']?.toString() ?? '',
+      imagePath: json['imagepath']?.toString(),
+      variantWeight: json['selectedweight']?.toString() ?? '',
+      price: _toDouble(json['priceperunit']),
+      quantity: _toInt(json['quantity'], fallback: 1),
     );
   }
 
-  // Convert Dart models to matching backend lowercase payload keys
- // inside cart_service.dart -> CartItem Class
+  static double _toDouble(dynamic v) {
+    if (v is num) return v.toDouble();
+    return double.tryParse(v?.toString().replaceAll(RegExp(r'[^0-9.]'), '') ?? '') ?? 0.0;
+  }
 
-  // Convert Dart models to matching backend lowercase payload keys safely
-Map<String, dynamic> toJson() {
-    final bool isBase64 = imagePath?.startsWith("data:image") ?? false;
-
-    return {
-      "productId": productId,       // 💡 Changed to camelCase
-      "productName": productName,   // 💡 Changed to camelCase
-      "imagePath": isBase64 ? null : imagePath, // 💡 Changed to camelCase
-      "selectedWeight": variantWeight, // 💡 Changed to camelCase
-      "pricePerUnit": price.toInt(),  // 💡 Changed to camelCase
-      "quantity": quantity,
-    };
-}
+  static int _toInt(dynamic v, {int fallback = 0}) {
+    if (v is num) return v.toInt();
+    return int.tryParse(v?.toString() ?? '') ?? fallback;
+  }
 }
 
+/// Vendor cart. The server is the source of truth for prices and totals; the local
+/// copy is updated optimistically and then replaced with the server's response.
 class CartService extends ChangeNotifier {
-  // Singleton pattern architecture
   static final CartService _instance = CartService._internal();
   factory CartService() => _instance;
   CartService._internal();
 
-  // Updated to 10.0.2.2 to allow Android Emulators to interface with your local Spring Boot host safely
-final String _baseUrl = "https://spiceshub-production-2783.up.railway.app/api/cart";
-//final String _baseUrl = "http://localhost:8080/api/cart";
-  
+  static const String _cartRoot = '$apiRoot/cart';
+
+  /// Tax rate the server applies at checkout.
+  double get taxRate => 0.05;
+
   final Map<String, CartItem> _items = {};
 
   List<CartItem> get items => _items.values.toList();
 
-  double get totalCartAmount {
-    double total = 0.0;
-    _items.forEach((key, item) => total += item.price * item.quantity);
-    return total;
+  /// Pre-tax subtotal.
+  double get totalCartAmount =>
+      _items.values.fold(0.0, (sum, item) => sum + item.price * item.quantity);
+
+  /// Number of distinct lines in the cart.
+  int get totalItemCount => _items.length;
+
+  Map<String, String> get _headers {
+    final token = SessionManager.instance.token;
+    return {
+      'Content-Type': 'application/json',
+      'Accept': 'application/json',
+      if (token != null) 'Authorization': 'Bearer $token',
+    };
   }
 
-  int get totalItemCount {
-    int count = 0;
-    _items.forEach((key, item) => count += 1);
-    return count;
-  }
-
-  /// Helper to grab active vendor ID safely
-  String _getLoggedUserUid() {
-    final uid = SessionManager.instance.currentUserProfile?['uid'];
-    if (uid == null) {
-      throw Exception("Authentication session missing. Please re-authenticate.");
+  String _uidOrThrow() {
+    final uid = SessionManager.instance.uid;
+    if (uid == null || uid.isEmpty) {
+      throw ApiException('Your session has ended. Please log in again.', statusCode: 401);
     }
-    return uid.toString();
+    return Uri.encodeComponent(uid);
   }
 
-  /// Shared synchronous pipeline helper to dispatch state updates directly to database documents
-  Future<void> _syncQuantityWithBackend(CartItem item, int targetQuantity) async {
+  Future<Map<String, dynamic>?> _call(Future<http.Response> Function() request) async {
+    final http.Response response;
     try {
-      final String uid = _getLoggedUserUid();
-      await http.put(
-        Uri.parse("$_baseUrl/$uid/update"),
-        headers: {"Content-Type": "application/json"},
-        body: json.encode({
-          "uid": uid, // Explicit user context mapping validation check
-          "productid": item.productId,
-          "selectedweight": item.variantWeight,
-          "quantity": targetQuantity
-        }),
-      );
-    } catch (e) {
-      debugPrint("Failed to sync item update state modification: $e");
+      response = await request().timeout(apiTimeout);
+    } on TimeoutException {
+      throw ApiException('The server took too long to respond. Please try again.');
+    } catch (_) {
+      throw ApiException('Could not reach the server. Check your internet connection.');
     }
+    final body = BackendService.decodeResponse(response);
+    return body is Map ? Map<String, dynamic>.from(body) : null;
   }
 
-  /// Initial entry point to sync local memory state directly from DB on initialization
+  void _applyServerCart(Map<String, dynamic>? data) {
+    if (data == null) return;
+    _items.clear();
+    final rawItems = data['items'];
+    if (rawItems is List) {
+      for (final raw in rawItems) {
+        if (raw is Map) {
+          final item = CartItem.fromJson(Map<String, dynamic>.from(raw));
+          _items[item.uniqueCartKey] = item;
+        }
+      }
+    }
+    notifyListeners();
+  }
+
+  /// Loads the cart from the server, replacing local state.
   Future<void> fetchCartFromBackend() async {
     try {
-      final String uid = _getLoggedUserUid();
-      final response = await http.get(Uri.parse("$_baseUrl/$uid"));
-
-      if (response.statusCode == 200) {
-        final Map<String, dynamic> data = json.decode(response.body);
-        _items.clear();
-
-        if (data['items'] != null) {
-          for (var itemJson in data['items']) {
-            final item = CartItem.fromJson(itemJson);
-            _items[item.uniqueCartKey] = item;
-          }
-        }
-        notifyListeners();
-      }
+      final uid = _uidOrThrow();
+      _applyServerCart(await _call(() => http.get(Uri.parse('$_cartRoot/$uid'), headers: _headers)));
     } catch (e) {
-      debugPrint("Error fetching cart pipeline metadata snapshot: $e");
+      debugPrint('Cart fetch failed: $e');
     }
   }
 
-  /// Adds items and dispatches an append command downstream to Spring Boot
+  /// Adds a product variant. Throws [ApiException] if the server rejects it; the
+  /// local cart is resynced either way.
   Future<void> addToCart({
     required String productId,
     required String productName,
@@ -138,15 +137,16 @@ final String _baseUrl = "https://spiceshub-production-2783.up.railway.app/api/ca
     required Map<String, dynamic> variant,
     required int quantity,
   }) async {
-    final String weight = variant['weight'] ?? '1kg';
-    final double price = double.tryParse(variant['price']?.toString() ?? '0') ?? 0.0;
-    final String compositeKey = "${productId}_$weight";
+    if (quantity <= 0) return;
+    final String weight = variant['weight']?.toString() ?? '';
+    final double price = CartItem._toDouble(variant['price']);
+    final String key = '${productId}_$weight';
 
-    // 1. Optimistic UI update
-    if (_items.containsKey(compositeKey)) {
-      _items[compositeKey]!.quantity += quantity;
+    final existing = _items[key];
+    if (existing != null) {
+      existing.quantity += quantity;
     } else {
-      _items[compositeKey] = CartItem(
+      _items[key] = CartItem(
         productId: productId,
         productName: productName,
         imagePath: imagePath,
@@ -157,67 +157,81 @@ final String _baseUrl = "https://spiceshub-production-2783.up.railway.app/api/ca
     }
     notifyListeners();
 
-    // 2. Synchronize asynchronously with user document
+    final bool isInlineImage = imagePath?.startsWith('data:') ?? false;
     try {
-      final String uid = _getLoggedUserUid();
-      final CartItem targetedItem = _items[compositeKey]!;
-      
-      await http.post(
-        Uri.parse("$_baseUrl/$uid/add"),
-        headers: {"Content-Type": "application/json"},
-        body: json.encode(targetedItem.toJson()),
-      );
+      final uid = _uidOrThrow();
+      _applyServerCart(await _call(() => http.post(
+            Uri.parse('$_cartRoot/$uid/add'),
+            headers: _headers,
+            body: jsonEncode({
+              'productId': productId,
+              'productName': productName,
+              'imagePath': isInlineImage ? null : imagePath,
+              'selectedWeight': weight,
+              'quantity': quantity,
+            }),
+          )));
     } catch (e) {
-      debugPrint("Backend registration sync failed: $e");
+      await fetchCartFromBackend();
+      rethrow;
     }
   }
 
-  /// Alters specific item index quantity properties directly inside backend storage
   Future<void> updateQuantity(String uniqueKey, int newQuantity) async {
-    if (!_items.containsKey(uniqueKey)) return;
+    final item = _items[uniqueKey];
+    if (item == null) return;
 
     if (newQuantity <= 0) {
       await removeItem(uniqueKey);
       return;
     }
 
-    // Local update execution
-    final item = _items[uniqueKey]!;
     item.quantity = newQuantity;
     notifyListeners();
-
-    // Transmit state update downstream with user verification tags
-    await _syncQuantityWithBackend(item, newQuantity);
+    await _syncQuantity(item, newQuantity);
   }
 
-  /// Wrapper link for programmatic dismissals
-  Future<void> removeFromCart(String uniqueKey) async {
-    await removeItem(uniqueKey);
-  }
+  Future<void> removeFromCart(String uniqueKey) => removeItem(uniqueKey);
 
-  /// Dispatches a target removal command sequence to alter array properties inside storage
   Future<void> removeItem(String uniqueKey) async {
-    if (!_items.containsKey(uniqueKey)) return;
-
     final item = _items.remove(uniqueKey);
+    if (item == null) return;
     notifyListeners();
+    await _syncQuantity(item, 0);
+  }
 
-    if (item != null) {
-      // 0 quantity signals explicit row elimination in our Java backend architecture
-      await _syncQuantityWithBackend(item, 0);
+  Future<void> _syncQuantity(CartItem item, int quantity) async {
+    try {
+      final uid = _uidOrThrow();
+      _applyServerCart(await _call(() => http.put(
+            Uri.parse('$_cartRoot/$uid/update'),
+            headers: _headers,
+            body: jsonEncode({
+              'productId': item.productId,
+              'selectedWeight': item.variantWeight,
+              'quantity': quantity,
+            }),
+          )));
+    } catch (e) {
+      debugPrint('Cart update failed: $e');
+      await fetchCartFromBackend();
     }
   }
 
-  /// Completely empties out the storage tracker layout schema values
+  /// Empties the cart locally and on the server.
   Future<void> clearCart() async {
+    clearLocal();
+    try {
+      final uid = _uidOrThrow();
+      await _call(() => http.delete(Uri.parse('$_cartRoot/$uid/clear'), headers: _headers));
+    } catch (e) {
+      debugPrint('Cart clear failed: $e');
+    }
+  }
+
+  /// Clears local state only (after checkout or logout).
+  void clearLocal() {
     _items.clear();
     notifyListeners();
-
-    try {
-      final String uid = _getLoggedUserUid();
-      await http.delete(Uri.parse("$_baseUrl/$uid/clear"));
-    } catch (e) {
-      debugPrint("Failed to flush server data arrays pipeline: $e");
-    }
   }
 }

@@ -1,8 +1,8 @@
-import 'dart:convert';
-
 import 'package:flutter/material.dart';
+
+import '/features/common/formatters.dart';
+import '/features/common/product_image.dart';
 import '/services/wishlist_service.dart';
-import '/services/cart_service.dart';
 
 class WishlistPage extends StatefulWidget {
   const WishlistPage({super.key});
@@ -12,30 +12,24 @@ class WishlistPage extends StatefulWidget {
 }
 
 class _WishlistPageState extends State<WishlistPage> {
-  final CartService _cartService = CartService();
-  
   void _removeItem(String targetId) {
     WishlistService.instance.removeFromWishlist(targetId);
-    
-    ScaffoldMessenger.of(context).showSnackBar(
-      const SnackBar(
-        content: Text("Item removed from Wishlist"),
-        backgroundColor: Color(0xFF1E1E1E),
-        duration: Duration(seconds: 1),
-      ),
-    );
+    ScaffoldMessenger.of(context)
+      ..clearSnackBars()
+      ..showSnackBar(
+        const SnackBar(
+          content: Text("Item removed from wishlist"),
+          backgroundColor: Color(0xFF1E1E1E),
+          duration: Duration(seconds: 1),
+        ),
+      );
   }
 
-  Map<String, dynamic> _buildCartVariantData(Map<String, dynamic> wishlistRawItem) {
-    final String rawPriceStr = (wishlistRawItem["price"] ?? '220')
-        .toString()
-        .replaceAll(RegExp(r'[^0-9.]'), '');
-    
-    return {
-      'type': wishlistRawItem["type"] ?? 'Loose',
-      'weight': '1kg',
-      'price': rawPriceStr.isNotEmpty ? rawPriceStr : '220',
-    };
+  /// Variant (and therefore price) must be chosen on the product page, so the
+  /// wishlist opens the product instead of guessing a variant.
+  void _openProduct(String productId) {
+    if (productId.isEmpty) return;
+    Navigator.pushNamed(context, '/product_detail_page', arguments: {'id': productId});
   }
 
   @override
@@ -50,13 +44,8 @@ class _WishlistPageState extends State<WishlistPage> {
             elevation: 0,
             scrolledUnderElevation: 0,
             surfaceTintColor: Colors.transparent,
-            leading: IconButton(
-              icon: const Icon(Icons.arrow_back, color: Colors.black, size: 26),
-              onPressed: () {
-                Navigator.pushNamedAndRemoveUntil(context, '/home', (route) => false);
-              },
-            ),
-            titleSpacing: 0,
+            foregroundColor: Colors.black,
+            automaticallyImplyLeading: Navigator.of(context).canPop(),
             title: Row(
               children: [
                 const Text(
@@ -93,7 +82,7 @@ class _WishlistPageState extends State<WishlistPage> {
                   itemCount: wishlistItems.length,
                   itemBuilder: (context, index) {
                     final item = wishlistItems[index];
-                    return _buildWishlistCard(item, index, wishlistItems);
+                    return _buildWishlistCard(item);
                   },
                 ),
         );
@@ -101,10 +90,13 @@ class _WishlistPageState extends State<WishlistPage> {
     );
   }
 
-  Widget _buildWishlistCard(Map<String, dynamic> item, int index, List<Map<String, dynamic>> currentList) {
-    final String imagePath = item["image"] ?? '';
-    final String targetId = item["id"] ?? '';
-    final String name = item["name"] ?? 'Unnamed Item';
+  Widget _buildWishlistCard(Map<String, dynamic> item) {
+    final String imagePath = asText(item["image"]);
+    final String targetId = asText(item["id"]);
+    final String name = asText(item["name"], 'Unnamed item');
+    final String rawPrice = asText(item["price"]);
+    final String price = parseAmount(rawPrice) > 0 ? rawPrice : '';
+    final String weights = asText(item["type"]);
 
     return Container(
       margin: const EdgeInsets.only(bottom: 16),
@@ -128,23 +120,7 @@ class _WishlistPageState extends State<WishlistPage> {
               ),
               child: ClipRRect(
                 borderRadius: BorderRadius.circular(12),
-                child: imagePath.startsWith('data:image') && imagePath.contains(';base64,')
-                    ? Image.memory(
-                        base64Decode(imagePath.split(';base64,')[1]),
-                        fit: BoxFit.cover,
-                        errorBuilder: (c, e, s) => _buildFallbackIcon(),
-                      )
-                    : imagePath.startsWith('http')
-                        ? Image.network(
-                            imagePath,
-                            fit: BoxFit.cover,
-                            errorBuilder: (c, e, s) => _buildFallbackIcon(),
-                          )
-                        : Image.asset(
-                            imagePath.isNotEmpty ? imagePath : 'assets/images/placeholder.png',
-                            fit: BoxFit.cover,
-                            errorBuilder: (c, e, s) => _buildFallbackIcon(),
-                          ),
+                child: ProductImage(source: imagePath, iconSize: 30),
               ),
             ),
             const SizedBox(width: 14),
@@ -166,7 +142,9 @@ class _WishlistPageState extends State<WishlistPage> {
                   ),
                   const SizedBox(height: 2),
                   Text(
-                    item["type"] ?? 'Standard',
+                    [weights, if (price.isNotEmpty) 'from $price'].where((e) => e.isNotEmpty).join(' · '),
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
                     style: TextStyle(
                       fontSize: 14,
                       color: Colors.grey.shade500,
@@ -180,29 +158,7 @@ class _WishlistPageState extends State<WishlistPage> {
                     mainAxisAlignment: MainAxisAlignment.spaceBetween,
                     children: [
                       ElevatedButton(
-                        onPressed: () {
-                          final Map<String, dynamic> cartReadyVariant = _buildCartVariantData(item);
-
-                          _cartService.addToCart(
-                            productId: targetId,
-                            productName: name,
-                            imagePath: imagePath,
-                            variant: cartReadyVariant,
-                            quantity: 1,
-                          );
-
-                          ScaffoldMessenger.of(context).clearSnackBars();
-                          ScaffoldMessenger.of(context).showSnackBar(
-                            SnackBar(
-                              backgroundColor: const Color(0xFFF99417),
-                              duration: const Duration(milliseconds: 900),
-                              content: Text(
-                                "Added $name to your cart!",
-                                style: const TextStyle(fontWeight: FontWeight.bold, color: Colors.white),
-                              ),
-                            ),
-                          );
-                        },
+                        onPressed: () => _openProduct(targetId),
                         style: ElevatedButton.styleFrom(
                           backgroundColor: const Color(0xFFF99417),
                           foregroundColor: Colors.white,
@@ -213,7 +169,7 @@ class _WishlistPageState extends State<WishlistPage> {
                           ),
                         ),
                         child: const Text(
-                          "Add to Cart",
+                          "Choose & Add",
                           style: TextStyle(
                             fontSize: 13,
                             fontWeight: FontWeight.bold,
@@ -221,6 +177,7 @@ class _WishlistPageState extends State<WishlistPage> {
                         ),
                       ),
                       IconButton(
+                        tooltip: 'Remove from wishlist',
                         constraints: const BoxConstraints(),
                         padding: EdgeInsets.zero,
                         icon: const Icon(
@@ -238,13 +195,6 @@ class _WishlistPageState extends State<WishlistPage> {
           ],
         ),
       ),
-    );
-  }
-
-  Widget _buildFallbackIcon() {
-    return Container(
-      color: const Color(0xFFF5F5F5),
-      child: Icon(Icons.image, color: Colors.grey.shade400, size: 30),
     );
   }
 

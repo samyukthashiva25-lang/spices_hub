@@ -1,6 +1,6 @@
 import 'package:flutter/material.dart';
-import 'package:firebase_auth/firebase_auth.dart';
-import '/services/session_manager.dart';
+
+import '/features/common/session_actions.dart';
 
 class SuspendedPage extends StatefulWidget {
   const SuspendedPage({super.key});
@@ -10,32 +10,14 @@ class SuspendedPage extends StatefulWidget {
 }
 
 class _SuspendedPageState extends State<SuspendedPage> {
-  bool _isReactivating = false;
+  bool _isChecking = false;
 
-  /// Pure clear-out helper to switch back accounts
-  Future<void> _handleSignOutChange() async {
-   // await FirebaseAuth.instance.signOut();
-    SessionManager.instance.clearSession();
-    if (mounted) {
-      Navigator.pushNamedAndRemoveUntil(context, '/login', (route) => false);
-    }
-  }
-
-  Future<void> _handleReactivationRequest() async {
-    setState(() => _isReactivating = true);
-    
-    // TODO: Connect this placeholder action cleanly with your specific backend database service payload update
-    await Future.delayed(const Duration(milliseconds: 1500));
-    
-    if (mounted) {
-      setState(() => _isReactivating = false);
-      ScaffoldMessenger.of(context).showSnackBar(
-        const SnackBar(
-          content: Text("Reactivation request submitted successfully."),
-          backgroundColor: Colors.green,
-        ),
-      );
-    }
+  /// There is no self-service reactivation endpoint: an admin re-verifies the
+  /// account. This only re-checks the status with the server.
+  Future<void> _checkStatus() async {
+    setState(() => _isChecking = true);
+    await recheckApprovalStatus(context);
+    if (mounted) setState(() => _isChecking = false);
   }
 
   @override
@@ -57,7 +39,7 @@ class _SuspendedPageState extends State<SuspendedPage> {
                   width: 140,
                   height: 140,
                   decoration: BoxDecoration(
-                    color: const Color(0xFFFFEAEA).withOpacity(0.6), // Soft light reddish pink ring backdrop
+                    color: const Color(0xFFFFEAEA).withValues(alpha: 0.6), // Soft light reddish pink ring backdrop
                     shape: BoxShape.circle,
                   ),
                   child: const Center(
@@ -85,7 +67,7 @@ class _SuspendedPageState extends State<SuspendedPage> {
 
               // Inactivity explanation details 
               Text(
-                "Your account has been suspended\ndue to 40+ days of inactivity.",
+                "Your account has been suspended,\nusually due to 40+ days of inactivity.",
                 textAlign: TextAlign.center,
                 style: TextStyle(
                   color: Colors.grey.shade500,
@@ -101,7 +83,7 @@ class _SuspendedPageState extends State<SuspendedPage> {
                 width: double.infinity,
                 padding: const EdgeInsets.all(16),
                 decoration: BoxDecoration(
-                  color: const Color(0xFFFFEAEA).withOpacity(0.7), // Clean pastel error box
+                  color: const Color(0xFFFFEAEA).withValues(alpha: 0.7), // Clean pastel error box
                   borderRadius: BorderRadius.circular(12),
                 ),
                 child: Row(
@@ -118,7 +100,7 @@ class _SuspendedPageState extends State<SuspendedPage> {
                     const SizedBox(width: 10),
                     Expanded(
                       child: Text(
-                        "To reactivate, your details need to be re-verified. This usually takes 24 hours.",
+                        "To reactivate, please contact your SpiceHub account manager to have your details re-verified. This usually takes 24 hours.",
                         style: TextStyle(
                           color: Colors.red.shade900,
                           fontSize: 14,
@@ -138,48 +120,29 @@ class _SuspendedPageState extends State<SuspendedPage> {
                 width: double.infinity,
                 height: 56,
                 child: ElevatedButton(
-                  onPressed: _isReactivating ? null : _handleReactivationRequest,
+                  onPressed: _isChecking ? null : _checkStatus,
                   style: ElevatedButton.styleFrom(
                     backgroundColor: const Color(0xFFFD923F), // Spices Hub core Theme Orange color tint
                     elevation: 0,
                     shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(14)),
                   ),
-                  child: _isReactivating
-                      ? const CircularProgressIndicator(color: Colors.white)
+                  child: _isChecking
+                      ? const SizedBox(
+                          width: 22,
+                          height: 22,
+                          child: CircularProgressIndicator(color: Colors.white, strokeWidth: 2.5),
+                        )
                       : const Text(
-                          "Reactivate My Account",
+                          "Check Reactivation Status",
                           style: TextStyle(color: Colors.white, fontSize: 16, fontWeight: FontWeight.bold),
                         ),
                 ),
               ),
               const SizedBox(height: 12),
 
-              // Contact Support secondary flat outline link card module
-              SizedBox(
-                width: double.infinity,
-                height: 56,
-                child: OutlinedButton(
-                  onPressed: () {
-                    // Navigate cleanly into the existing Support Tab module or system dispatch line
-                    Navigator.pushNamed(context, '/support');
-                  },
-                  style: OutlinedButton.styleFrom(
-                    backgroundColor: const Color(0xFFF7F7F7),
-                    side: BorderSide(color: Colors.grey.shade200, width: 1),
-                    shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(14)),
-                    elevation: 0,
-                  ),
-                  child: const Text(
-                    "Contact Support",
-                    style: TextStyle(color: Color(0xFF111111), fontSize: 16, fontWeight: FontWeight.bold),
-                  ),
-                ),
-              ),
-              const SizedBox(height: 28),
-
               // Bottom Redirection structural footer action
               GestureDetector(
-                onTap: _handleSignOutChange,
+                onTap: () => logoutVendor(context),
                 child: const Text(
                   "Login with a different account",
                   style: TextStyle(

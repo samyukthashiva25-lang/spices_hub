@@ -1,7 +1,6 @@
 import 'package:flutter/material.dart';
 import 'package:image_picker/image_picker.dart';
-import 'dart:io';
-import '/services/backend_service.dart'; 
+import '/services/backend_service.dart';
 
 class SignupPage extends StatefulWidget {
   const SignupPage({super.key});
@@ -12,8 +11,8 @@ class SignupPage extends StatefulWidget {
 
 class _SignupPageState extends State<SignupPage> {
   final _formKey = GlobalKey<FormState>();
-  final _backendService = BackendService(); 
-  File? _shopImage;
+  final _backendService = BackendService();
+  XFile? _shopImage;
   bool _isLoading = false;
   bool _isPasswordVisible = false;
   bool _isConfirmPasswordVisible = false;
@@ -23,9 +22,9 @@ class _SignupPageState extends State<SignupPage> {
   final _ownerNameController = TextEditingController();
   final _mobileController = TextEditingController();
   final _emailController = TextEditingController();
-  final _passwordController = TextEditingController(); 
+  final _passwordController = TextEditingController();
   final _confirmPasswordController = TextEditingController();
-  final _gstController = TextEditingController(); // Logic retained for backend mapping continuity
+  final _gstController = TextEditingController();
 
   @override
   void dispose() {
@@ -40,66 +39,63 @@ class _SignupPageState extends State<SignupPage> {
   }
 
   Future<void> _pickImage() async {
-    final ImagePicker picker = ImagePicker();
-    final XFile? image = await picker.pickImage(source: ImageSource.gallery);
-    if (image != null) {
-      setState(() {
-        _shopImage = File(image.path);
-      });
+    try {
+      final XFile? image = await ImagePicker().pickImage(
+        source: ImageSource.gallery,
+        maxWidth: 1600,
+        imageQuality: 85,
+      );
+      if (image != null && mounted) {
+        setState(() => _shopImage = image);
+      }
+    } catch (e) {
+      debugPrint('Image picker failed: $e');
+      _showMessage('Could not open the photo gallery. You can continue without a photo.');
     }
   }
 
-  // UNCHANGED INTEGRATION LOGIC
+  void _showMessage(String message) {
+    if (!mounted) return;
+    ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(message)));
+  }
+
   Future<void> _handleSignup() async {
-    if (!_formKey.currentState!.validate()) return;
-    
-    if (_shopImage == null) {
-      ScaffoldMessenger.of(context).showSnackBar(
-        const SnackBar(content: Text("Please select a shop board photo from your gallery metadata")),
-      );
-      return;
-    }
+    final formState = _formKey.currentState;
+    if (formState == null || !formState.validate()) return;
 
-    if (_passwordController.text != _confirmPasswordController.text) {
-      ScaffoldMessenger.of(context).showSnackBar(
-        const SnackBar(content: Text("Confirm Password mismatch. Fields must match perfectly.")),
-      );
-      return;
-    }
-
+    FocusScope.of(context).unfocus();
     setState(() => _isLoading = true);
 
     try {
-      // Prepare data mapping exactly to User.java fields.
-      Map<String, dynamic> shopData = {
-        "uid": null, 
+      // Only vendor-supplied fields. uid, status, role and creditlimit are
+      // assigned by the server and must not be sent by the client.
+      final String gst = _gstController.text.trim();
+      final Map<String, dynamic> shopData = {
         "shopname": _shopNameController.text.trim(),
         "ownername": _ownerNameController.text.trim(),
         "phonenumber": _mobileController.text.trim(),
         "emailid": _emailController.text.trim(),
-        "password": _passwordController.text.trim(), 
-        "gstnumber": _gstController.text.trim().isEmpty ? "PENDING_VERIFICATION" : _gstController.text.trim(),
+        "password": _passwordController.text,
+        "gstnumber": gst.isEmpty ? "PENDING_VERIFICATION" : gst.toUpperCase(),
         "image": "pending_upload",
-        "creditlimit": 0,
-        "status": "PENDING",
-        "role": "VENDOR"
       };
 
-      bool success = await _backendService.registerUser(shopData);
+      await _backendService.registerUser(shopData);
+      if (!mounted) return;
 
-      if (success && mounted) {
-        Navigator.pushReplacementNamed(context, '/pending');
-      } else {
-        throw Exception("Backend registration service rejected data structure or returned a non-200 code");
-      }
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(
+          content: Text('Registration submitted. Please sign in once your account is approved.'),
+        ),
+      );
+      Navigator.pushReplacementNamed(context, '/login');
+    } on ApiException catch (e) {
+      _showMessage(e.statusCode == 409
+          ? 'This mobile number is already registered. Please sign in instead.'
+          : e.message);
     } catch (e) {
-      final String fallbackMsg = e.toString();
-      debugPrint("System Runtime Trace: $fallbackMsg");
-      if (mounted) {
-        ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(content: Text("Registration processing failed: $fallbackMsg")),
-        );
-      }
+      debugPrint('Registration failed: $e');
+      _showMessage('Registration failed. Please check your connection and try again.');
     } finally {
       if (mounted) setState(() => _isLoading = false);
     }
@@ -121,15 +117,15 @@ class _SignupPageState extends State<SignupPage> {
                 // Minimal Back Navigation Bar
                 GestureDetector(
                   onTap: () => Navigator.pushReplacementNamed(context, '/login'),
-                  child: Row(
+                  child: const Row(
                     mainAxisSize: MainAxisSize.min,
                     children: [
-                      Icon(Icons.arrow_back_ios_rounded, size: 16, color: const Color(0xFFFD923F)),
-                      const SizedBox(width: 4),
+                      Icon(Icons.arrow_back_ios_rounded, size: 16, color: Color(0xFFFD923F)),
+                      SizedBox(width: 4),
                       Text(
                         "Back",
                         style: TextStyle(
-                          color: const Color(0xFFFD923F),
+                          color: Color(0xFFFD923F),
                           fontSize: 16,
                           fontWeight: FontWeight.w600,
                         ),
@@ -182,8 +178,14 @@ class _SignupPageState extends State<SignupPage> {
                 TextFormField(
                   controller: _mobileController,
                   keyboardType: TextInputType.phone,
-                  validator: (value) => value == null || value.trim().isEmpty ? 'Please enter your mobile number' : null,
-                  decoration: _buildInputDecoration("Enter your mobile number"),
+                  maxLength: 10,
+                  validator: (value) {
+                    final v = value?.trim() ?? '';
+                    if (v.isEmpty) return 'Please enter your mobile number';
+                    if (!RegExp(r'^\d{10}$').hasMatch(v)) return 'Mobile number must be exactly 10 digits';
+                    return null;
+                  },
+                  decoration: _buildInputDecoration("10-digit mobile number").copyWith(counterText: ''),
                 ),
                 const SizedBox(height: 20),
 
@@ -191,6 +193,12 @@ class _SignupPageState extends State<SignupPage> {
                 TextFormField(
                   controller: _emailController,
                   keyboardType: TextInputType.emailAddress,
+                  validator: (value) {
+                    final v = value?.trim() ?? '';
+                    if (v.isEmpty) return null;
+                    if (!RegExp(r'^[^@\s]+@[^@\s]+\.[^@\s]+$').hasMatch(v)) return 'Please enter a valid email address';
+                    return null;
+                  },
                   decoration: _buildInputDecoration("Enter your email address"),
                 ),
                 const SizedBox(height: 20),
@@ -199,7 +207,7 @@ class _SignupPageState extends State<SignupPage> {
                 TextFormField(
                   controller: _passwordController,
                   obscureText: !_isPasswordVisible,
-                  validator: (value) => value == null || value.trim().length < 8 ? 'Password must be at least 8 characters long' : null,
+                  validator: (value) => value == null || value.length < 8 ? 'Password must be at least 8 characters long' : null,
                   decoration: _buildInputDecoration(
                     "Create a password (min 8 chars)",
                     suffix: IconButton(
@@ -214,7 +222,11 @@ class _SignupPageState extends State<SignupPage> {
                 TextFormField(
                   controller: _confirmPasswordController,
                   obscureText: !_isConfirmPasswordVisible,
-                  validator: (value) => value == null || value.trim().isEmpty ? 'Please re-enter your validation password' : null,
+                  validator: (value) {
+                    if (value == null || value.isEmpty) return 'Please re-enter your password';
+                    if (value != _passwordController.text) return 'Passwords do not match';
+                    return null;
+                  },
                   decoration: _buildInputDecoration(
                     "Re-enter your password",
                     suffix: IconButton(
@@ -225,14 +237,14 @@ class _SignupPageState extends State<SignupPage> {
                 ),
                 const SizedBox(height: 20),
 
-                _buildLabel("GST Number (Optional Verification Step)"),
+                _buildLabel("GST Number (Optional)"),
                 TextFormField(
                   controller: _gstController,
-                  decoration: _buildInputDecoration("Enter your legal GSTIN record reference"),
+                  decoration: _buildInputDecoration("Enter your GSTIN"),
                 ),
                 const SizedBox(height: 24),
 
-                _buildLabel("Shop Board Photo Asset"),
+                _buildLabel("Shop Board Photo (Optional)"),
                 _buildImagePickerBlock(),
                 const SizedBox(height: 40),
 
@@ -243,7 +255,7 @@ class _SignupPageState extends State<SignupPage> {
                   child: ElevatedButton(
                     onPressed: _isLoading ? null : _handleSignup,
                     style: ElevatedButton.styleFrom(
-                      backgroundColor: const Color(0xFFFD923F), // Theme Orange Call-To-Action Element Accent Color
+                      backgroundColor: const Color(0xFFFD923F), 
                       elevation: 0,
                       shadowColor: Colors.transparent,
                       shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(14)),
@@ -333,7 +345,7 @@ class _SignupPageState extends State<SignupPage> {
             const SizedBox(width: 12),
             Expanded(
               child: Text(
-                _shopImage == null ? "Tap to upload gallery image..." : "Selected: ${_shopImage!.path.split('/').last}",
+                _shopImage == null ? "Tap to choose a photo from your gallery" : "Selected: ${_shopImage!.name}",
                 maxLines: 1,
                 overflow: TextOverflow.ellipsis,
                 style: TextStyle(

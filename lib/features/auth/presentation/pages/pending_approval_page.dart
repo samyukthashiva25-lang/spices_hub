@@ -1,7 +1,22 @@
 import 'package:flutter/material.dart';
 
-class PendingApprovalPage extends StatelessWidget {
+import '/features/common/session_actions.dart';
+
+class PendingApprovalPage extends StatefulWidget {
   const PendingApprovalPage({super.key});
+
+  @override
+  State<PendingApprovalPage> createState() => _PendingApprovalPageState();
+}
+
+class _PendingApprovalPageState extends State<PendingApprovalPage> {
+  bool _checking = false;
+
+  Future<void> _checkStatus() async {
+    setState(() => _checking = true);
+    await recheckApprovalStatus(context);
+    if (mounted) setState(() => _checking = false);
+  }
 
   @override
   Widget build(BuildContext context) {
@@ -73,8 +88,8 @@ class PendingApprovalPage extends StatelessWidget {
                     ),
                     const SizedBox(height: 20),
                     const Text(
-                      "You'll receive a notification once your\n"
-                      "account is approved.",
+                      "Tap \"Check Status\" below to see if your\n"
+                      "account has been approved.",
                       textAlign: TextAlign.center,
                       style: TextStyle(
                         fontSize: 16, 
@@ -86,41 +101,37 @@ class PendingApprovalPage extends StatelessWidget {
                 ),
               ),
               
-              // Bottom Help/Support Section
-              Column(
-                children: [
-                  const Divider(color: Color(0xFFEEEEEE), thickness: 1),
-                  Padding(
-                    padding: const EdgeInsets.symmetric(vertical: 20.0),
-                    child: Row(
-                      mainAxisAlignment: MainAxisAlignment.center,
-                      children: [
-                        const Text(
-                          "Need help?  ",
-                          style: TextStyle(
-                            fontSize: 15, 
-                            color: Colors.grey,
-                            fontWeight: FontWeight.w500,
-                          ),
-                        ),
-                        GestureDetector(
-                          onTap: () {
-                            // Link action to support (e.g., mail, whatsapp)
-                          },
-                          child: const Text(
-                            "Contact Support.",
-                            style: TextStyle(
-                              fontSize: 15, 
-                              color: Colors.orange, // Use your application's primary accent orange
-                              fontWeight: FontWeight.bold,
-                            ),
-                          ),
-                        ),
-                      ],
-                    ),
+              SizedBox(
+                width: double.infinity,
+                height: 54,
+                child: ElevatedButton(
+                  onPressed: _checking ? null : _checkStatus,
+                  style: ElevatedButton.styleFrom(
+                    backgroundColor: const Color(0xFFFD923F),
+                    elevation: 0,
+                    shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(14)),
                   ),
-                ],
+                  child: _checking
+                      ? const SizedBox(
+                          width: 22,
+                          height: 22,
+                          child: CircularProgressIndicator(color: Colors.white, strokeWidth: 2.5),
+                        )
+                      : const Text(
+                          "Check Status",
+                          style: TextStyle(color: Colors.white, fontSize: 16, fontWeight: FontWeight.bold),
+                        ),
+                ),
               ),
+              const SizedBox(height: 8),
+              TextButton(
+                onPressed: () => logoutVendor(context),
+                child: const Text(
+                  "Back to Login",
+                  style: TextStyle(color: Color(0xFFFD923F), fontWeight: FontWeight.bold, fontSize: 15),
+                ),
+              ),
+              const SizedBox(height: 16),
             ],
           ),
         ),

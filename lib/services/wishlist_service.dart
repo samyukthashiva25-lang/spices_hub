@@ -1,3 +1,5 @@
+import 'dart:convert';
+
 import 'package:flutter/material.dart';
 
 /// Central state notifier engine broadcasting realtime mutations to your active layouts
@@ -23,13 +25,33 @@ class WishlistService extends ValueNotifier<List<Map<String, dynamic>>> {
           "id": targetId,
           "name": product['productname'] ?? 'Unnamed Spice',
           "type": variantDisplay,
-          "price": product['price']?.toString().contains('₹') == true 
-              ? (product['price']?.toString() ?? '₹0')
-              : "₹${product['price'] ?? '0'}", 
+          "price": _displayPrice(product), 
           "image": product['images'] ?? '',
         }
       ];
     }
+  }
+
+  /// Uses an explicit "price" if present, otherwise the first variant's price.
+  static String _displayPrice(Map<dynamic, dynamic> product) {
+    dynamic raw = product['price'];
+    if (raw == null) {
+      try {
+        final variants = jsonDecode(product['variant']?.toString() ?? '');
+        if (variants is List && variants.isNotEmpty && variants.first is Map) {
+          raw = (variants.first as Map)['price'];
+        }
+      } on FormatException {
+        raw = null;
+      }
+    }
+    final text = raw?.toString().trim() ?? '';
+    if (text.isEmpty) return '₹0';
+    return text.startsWith('₹') ? text : '₹$text';
+  }
+
+  void clear() {
+    value = [];
   }
 
   void removeFromWishlist(String id) {
